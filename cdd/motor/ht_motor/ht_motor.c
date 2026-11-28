@@ -6,9 +6,43 @@
 #include "component/common/err.h"
 #include "osal/osal.h"
 
+/* 高擎电机地址 id 为 1～126。
+ * 以下均为 CAN FD 扩展帧，仲裁速率 1 Mbit/s，BRS 关闭。普通命令 ID 为 0x18000 | id，多字节字段使用小端 int16。
+ *
+ * 普通命令的 Byte 0 为模式码，Byte 1 固定为状态查询码 0x0C。
+ *   模式码  数据长度   Byte 2～3             Byte 4～5           Byte 6～7
+ *   0x00    2 字节     无                    无                  无            只查询状态
+ *   0x01    2 字节     无                    无                  无            停止输出，自由停转
+ *   0x18    2 字节     无                    无                  无            刹车，阻尼制动
+ *   0x1B    4 字节     目标力矩 × 100        无                  无
+ *   0x1C    4 字节     目标速度 × 4000      无                  无
+ *   0x1F    8 字节     目标位置 × 10000      速度限制 × 4000     力矩限制 × 100
+ * 换算前位置用圈、速度用圈/s、力矩用 N·m。换算后限幅到有符号 int16，
+ * 向零截断，再按低字节在前、高字节在后写入。
+ * 电机 ID 1 的命令帧 ID 为 0x18001。以下数据均为十六进制
+ *   1C 0C 7D 02              +1 rad/s，速度就近取整为 637
+ *   1B 0C CE FF              目标力矩 -0.50 N·m，原始值 -50 (0xFFCE)
+ *   1F 0C C4 09 D0 07 64 00  目标位置 0.25 圈、速度限制 0.5 圈/s、力矩限制 1 N·m
+ *
+ * MIT 模式码 0x21，12 字节，ID 同普通命令。Byte 0 为模式码，Byte 1 为查询码，
+ * Byte 2～11 依次为目标位置、速度、前馈力矩、Kp、Kd，各占小端 int16。
+ * 位置、速度和力矩的换算同上，Kp 和 Kd 按每圈单位换算后乘 10。
+ * 电机输出力矩 = 位置误差 × Kp + 速度误差 × Kd + 前馈力矩。
+ *
+ * 状态反馈 ID 为 0x10000 | (id << 8)，数据为 0C [模式] [故障码] [温度] [位置] [速度] [力矩]。
+ * 温度为小端 int16，0.1 °C/LSB。11 个有效字节经 FD DLC 9 传输，占 12 字节。
+ * 普通命令和反馈的字段分辨率为 1/10000 圈、1/4000 圈/s、0.01 N·m。
+ */
 #define HT_MAX_ID          0x7Eu
-#define HT_REPLY_FLAG      0x8000u
-#define HT_MIT_ID          0x18000u
+#define HT_TINT16_ID       0x10000u
+#define HT_COMMAND_ID      (HT_TINT16_ID | 0x8000u)
+#define HT_QUERY_STATE     0x0Cu
+#define HT_MODE_STOP       0x01u
+#define HT_MODE_BRAKE      0x18u
+#define HT_MODE_TORQUE     0x1Bu
+#define HT_MODE_MIT        0x21u
+#define HT_MODE_SPEED      0x1Cu
+#define HT_MODE_POS_VEL    0x1Fu
 #define HT_TWO_PI          6.283185307f
 #define HT_POSITION_SCALE  10000.0f
 #define HT_VELOCITY_SCALE  4000.0f
@@ -33,20 +67,13 @@ static int16_t read_i16(const uint8_t *data)
 
 static void write_i16(uint8_t *data, float counts)
 {
-    uint16_t raw = (uint16_t)(int16_t)clamp(counts, -32760.0f, 32760.0f);
+    uint16_t raw = (uint16_t)(int16_t)clamp(counts, -32768.0f, 32767.0f);
 
     data[0] = (uint8_t)raw;
     data[1] = (uint8_t)(raw >> 8);
 }
 
-static uint16_t mit_field(float value, float low, float high, unsigned bits)
-{
-    float levels = (float)(1u << bits);
-    float encoded = (clamp(value, low, high) - low) * levels / (high - low);
-
-    return (uint16_t)fminf(encoded, levels - 1.0f);
-}
-
+/* 处理 CAN 事件，按总线和反馈 ID 匹配电机，更新测量值、故障码和在线时间戳。 */
 static void ht_motor_run(void *argument, const uint8_t *message, uint16_t len)
 {
     can_event_t event;
@@ -57,22 +84,16 @@ static void ht_motor_run(void *argument, const uint8_t *message, uint16_t len)
         return;
     }
     memcpy(&event, message, sizeof event);
-    if (event.len != 8u || (event.id & 0xFFu) != 0u)
+    const bool with_temperature = event.len == 12u && event.data[0] == HT_QUERY_STATE;
+    const bool compact = event.len == 8u && event.data[0] == 0x0Eu;
+    if (!with_temperature && !compact)
     {
         return;
     }
-    bool query = event.data[0] == 0x27u && event.data[1] == 0x01u;
-    if (!query && event.data[0] == 0x27u)
-    {
-        return;
-    }
-    int16_t position = read_i16(&event.data[2]);
-    int16_t velocity = read_i16(&event.data[4]);
-    int16_t torque = read_i16(&event.data[6]);
-    if (position == INT16_MIN || velocity == INT16_MIN || torque == INT16_MIN)
-    {
-        return;
-    }
+    const uint8_t *motion = &event.data[with_temperature ? 5u : 2u];
+    int16_t position = read_i16(motion);
+    int16_t velocity = read_i16(motion + 2);
+    int16_t torque = read_i16(motion + 4);
     for (uint8_t index = 0; ; index++)
     {
         motor_t *base = motor_registry_get(index);
@@ -92,19 +113,20 @@ static void ht_motor_run(void *argument, const uint8_t *message, uint16_t len)
         base->total_angle_rad = angle;
         base->single_angle_rad = pid_wrap_pi(angle);
         base->speed_rad_s = sign * (float)velocity * (HT_TWO_PI / HT_VELOCITY_SCALE);
-        base->torque = sign * (float)torque * motor->config.torque_scale / HT_TORQUE_SCALE;
-        if (!query)
+        base->torque = sign * (float)torque / HT_TORQUE_SCALE;
+        if (with_temperature)
         {
-            motor->state = event.data[0];
-            motor->fault = event.data[1];
-            if (motor->fault != 0u)
-            {
-                base->error_flags |= MOTOR_ERROR_FAULT;
-            }
-            else
-            {
-                base->error_flags &= ~MOTOR_ERROR_FAULT;
-            }
+            base->temperature = (float)read_i16(&event.data[3]) * 0.1f;
+        }
+        motor->feedback_mode = with_temperature ? event.data[1] : 0u;
+        motor->fault = event.data[with_temperature ? 2u : 1u];
+        if (motor->fault != 0u)
+        {
+            base->error_flags |= MOTOR_ERROR_FAULT;
+        }
+        else
+        {
+            base->error_flags &= ~MOTOR_ERROR_FAULT;
         }
         base->rx_ms = bsp_tick_ms();
         base->got_first = true;
@@ -121,8 +143,7 @@ int32_t ht_motor_register(ht_motor_t *motor, const ht_motor_config_t *config)
     if (motor == NULL || config == NULL || !is_ht_motor(config->type) ||
         (unsigned)config->bus >= CAN_NUM || config->timeout_ms == 0u ||
         config->id == 0u || config->id > HT_MAX_ID ||
-        (unsigned)config->mode > HT_MOTOR_MODE_MIT ||
-        !isfinite(config->torque_scale) || config->torque_scale <= 0.0f ||
+        (unsigned)config->mode > HT_MOTOR_MODE_SPEED ||
         !isfinite(config->torque_limit) || config->torque_limit <= 0.0f)
     {
         return ERR_INVAL;
@@ -133,6 +154,11 @@ int32_t ht_motor_register(ht_motor_t *motor, const ht_motor_config_t *config)
     {
         return ERR_INVAL;
     }
+    if (config->mode == HT_MOTOR_MODE_SPEED &&
+        (!isfinite(config->speed_limit) || config->speed_limit <= 0.0f))
+    {
+        return ERR_INVAL;
+    }
     if (config->mode == HT_MOTOR_MODE_MIT &&
         (!isfinite(config->kp) || config->kp < 0.0f || !isfinite(config->kd) || config->kd < 0.0f))
     {
@@ -140,7 +166,8 @@ int32_t ht_motor_register(ht_motor_t *motor, const ht_motor_config_t *config)
     }
     if (!subscribed[config->bus])
     {
-        int32_t ret = bsp_can_subscribe_event(config->bus, 0x100u, HT_MAX_ID << 8, &ht_motor_task);
+        int32_t ret = bsp_can_subscribe_event(config->bus, HT_TINT16_ID | 0x100u,
+                                              HT_TINT16_ID | (HT_MAX_ID << 8), &ht_motor_task);
         if (ret != ERR_OK)
         {
             return ret;
@@ -151,7 +178,8 @@ int32_t ht_motor_register(ht_motor_t *motor, const ht_motor_config_t *config)
     motor->config = *config;
     motor->base.bus = config->bus;
     motor->base.type = config->type;
-    motor->base.feedback_id = (uint16_t)config->id << 8;
+    /* 命令帧地址在低位，反馈帧地址在 bits 14:8。 */
+    motor->base.feedback_id = HT_TINT16_ID | ((uint32_t)config->id << 8);
     motor->base.reverse = config->reverse;
     motor->base.timeout_ms = config->timeout_ms;
     motor_control_setup(&motor->base, config->control);
@@ -189,6 +217,13 @@ void ht_motor_compute(ht_motor_t *motor)
             base->output = reference + motor_output_feedforward(base);
             break;
         }
+        case HT_MOTOR_MODE_SPEED:
+            if (!isfinite(base->target))
+            {
+                return;
+            }
+            motor->cmd_velocity = sign * clamp(base->target, -motor->config.speed_limit, motor->config.speed_limit);
+            break;
         case HT_MOTOR_MODE_POSITION_SPEED:
             motor->cmd_position = sign * base->target;
             motor->cmd_velocity = motor->config.speed_limit;
@@ -218,18 +253,24 @@ void ht_motor_compute(ht_motor_t *motor)
     motor->cmd_valid = true;
 }
 
+/* 发送带状态查询的停止或刹车命令。模式为 0 时只查询状态。 */
+static int32_t send_state_command(const ht_motor_t *motor, uint8_t mode)
+{
+    const uint8_t data[] = { mode, HT_QUERY_STATE };
+
+    return bsp_can_send_extended_fd_no_brs(motor->base.bus, HT_COMMAND_ID | motor->config.id, data, sizeof data);
+}
+
 int32_t ht_motor_disable(ht_motor_t *motor)
 {
     if (motor == NULL)
     {
         return ERR_INVAL;
     }
-    const can_frame_t frame = { .id = motor->config.id, .len = 3, .data = { 0x01, 0x00, 0x00 } };
-
     motor_set_active(&motor->base, false);
     motor->cmd_valid = false;
     motor->braking = false;
-    return bsp_can_send(motor->base.bus, &frame);
+    return send_state_command(motor, HT_MODE_STOP);
 }
 
 int32_t ht_motor_brake(ht_motor_t *motor)
@@ -238,23 +279,19 @@ int32_t ht_motor_brake(ht_motor_t *motor)
     {
         return ERR_INVAL;
     }
-    const can_frame_t frame = { .id = motor->config.id, .len = 3, .data = { 0x01, 0x00, 0x0F } };
-
     motor_set_active(&motor->base, false);
     motor->cmd_valid = false;
     motor->braking = true;
-    return bsp_can_send(motor->base.bus, &frame);
+    return send_state_command(motor, HT_MODE_BRAKE);
 }
 
 int32_t ht_motor_read_state(ht_motor_t *motor)
 {
-    const uint8_t data[] = { 0x17, 0x01 };
-
     if (motor == NULL)
     {
         return ERR_INVAL;
     }
-    return bsp_can_send_extended(motor->base.bus, HT_REPLY_FLAG | motor->config.id, data, sizeof data);
+    return send_state_command(motor, 0u);
 }
 
 int32_t ht_motor_send(ht_motor_t *motor)
@@ -268,69 +305,48 @@ int32_t ht_motor_send(ht_motor_t *motor)
     if (!base->active || !motor_online(base) || base->hold_pending || !motor->cmd_valid ||
         !isfinite(base->output) || !isfinite(motor->cmd_position) || !isfinite(motor->cmd_velocity))
     {
-        const can_frame_t stop =
-        {
-            .id = config->id,
-            .len = 3,
-            .data = { 0x01, 0x00, motor->braking && !base->active ? 0x0F : 0x00 },
-        };
-        int32_t ret = bsp_can_send(base->bus, &stop);
-        if (ret == ERR_OK)
-        {
-            (void)ht_motor_read_state(motor);
-        }
-        return ret;
+        /* 停止和刹车命令也携带状态查询码。 */
+        return send_state_command(motor, motor->braking && !base->active ? HT_MODE_BRAKE : HT_MODE_STOP);
     }
     motor->braking = false;
     float output = base->reverse ? -base->output : base->output;
-    float torque = clamp(output, -config->torque_limit, config->torque_limit) / config->torque_scale;
-    can_frame_t frame = { .id = config->id };
+    float torque = clamp(output, -config->torque_limit, config->torque_limit);
 
     switch (config->mode)
     {
         case HT_MOTOR_MODE_TORQUE:
-            frame.len = 4;
-            frame.data[0] = 0x05;
-            frame.data[1] = 0x13;
-            write_i16(&frame.data[2], torque * HT_TORQUE_SCALE);
-            break;
+        {
+            uint8_t data[4] = { HT_MODE_TORQUE, HT_QUERY_STATE };
+            write_i16(&data[2], torque * HT_TORQUE_SCALE);
+            return bsp_can_send_extended_fd_no_brs(base->bus, HT_COMMAND_ID | config->id, data, sizeof data);
+        }
+        case HT_MOTOR_MODE_SPEED:
+        {
+            uint8_t data[4] = { HT_MODE_SPEED, HT_QUERY_STATE };
+            write_i16(&data[2], roundf(motor->cmd_velocity * (HT_VELOCITY_SCALE / HT_TWO_PI)));
+            return bsp_can_send_extended_fd_no_brs(base->bus, HT_COMMAND_ID | config->id, data, sizeof data);
+        }
         case HT_MOTOR_MODE_POSITION_SPEED:
-            frame.len = 8;
-            frame.data[0] = 0x07;
-            frame.data[1] = 0x35;
-            write_i16(&frame.data[2], motor->cmd_velocity * (HT_VELOCITY_SCALE / HT_TWO_PI));
-            write_i16(&frame.data[4], config->torque_limit / config->torque_scale * HT_TORQUE_SCALE);
-            write_i16(&frame.data[6], motor->cmd_position * (HT_POSITION_SCALE / HT_TWO_PI));
-            break;
+        {
+            uint8_t data[8] = { HT_MODE_POS_VEL, HT_QUERY_STATE };
+            write_i16(&data[2], motor->cmd_position * (HT_POSITION_SCALE / HT_TWO_PI));
+            write_i16(&data[4], motor->cmd_velocity * (HT_VELOCITY_SCALE / HT_TWO_PI));
+            write_i16(&data[6], config->torque_limit * HT_TORQUE_SCALE);
+            return bsp_can_send_extended_fd_no_brs(base->bus, HT_COMMAND_ID | config->id, data, sizeof data);
+        }
         case HT_MOTOR_MODE_MIT:
         {
-            uint16_t p = mit_field(motor->cmd_position / HT_TWO_PI, -3.2768f, 3.2767f, 16);
-            uint16_t v = mit_field(motor->cmd_velocity / HT_TWO_PI, -2.0f, 2.0f, 12);
-            uint16_t t = mit_field(torque, -10.0f, 10.0f, 12);
-            uint16_t kp = mit_field(motor->cmd_kp * HT_TWO_PI / config->torque_scale, -400.0f, 400.0f, 12);
-            uint16_t kd = mit_field(motor->cmd_kd * HT_TWO_PI / config->torque_scale, -100.0f, 100.0f, 12);
-            const uint8_t data[] =
-            {
-                (uint8_t)p, (uint8_t)(p >> 8),
-                (uint8_t)v, (uint8_t)((v >> 8) | ((t & 0x0Fu) << 4)), (uint8_t)(t >> 4),
-                (uint8_t)kp, (uint8_t)((kp >> 8) | ((kd & 0x0Fu) << 4)), (uint8_t)(kd >> 4),
-            };
-            int32_t ret = bsp_can_send_extended(base->bus, HT_MIT_ID | config->id, data, sizeof data);
-            if (ret == ERR_OK)
-            {
-                (void)ht_motor_read_state(motor);
-            }
-            return ret;
+            uint8_t data[12] = { HT_MODE_MIT, HT_QUERY_STATE };
+            write_i16(&data[2], motor->cmd_position * (HT_POSITION_SCALE / HT_TWO_PI));
+            write_i16(&data[4], roundf(motor->cmd_velocity * (HT_VELOCITY_SCALE / HT_TWO_PI)));
+            write_i16(&data[6], torque * HT_TORQUE_SCALE);
+            write_i16(&data[8], roundf(motor->cmd_kp * HT_TWO_PI * 10.0f));
+            write_i16(&data[10], roundf(motor->cmd_kd * HT_TWO_PI * 10.0f));
+            return bsp_can_send_extended_fd_no_brs(base->bus, HT_COMMAND_ID | config->id, data, sizeof data);
         }
         default:
             return ERR_INVAL;
     }
-    int32_t ret = bsp_can_send(base->bus, &frame);
-    if (ret == ERR_OK)
-    {
-        (void)ht_motor_read_state(motor);
-    }
-    return ret;
 }
 
 int32_t ht_motor_compute_bus(can_id_e bus)

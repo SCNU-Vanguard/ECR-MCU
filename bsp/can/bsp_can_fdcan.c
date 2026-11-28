@@ -1,5 +1,6 @@
-/* STM32H7 FDCAN（经典 CAN 模式）实现。F4 的 bxCAN 另写 bsp_can_bxcan.c，对上层接口相同。 */
+/* STM32H7 FDCAN 实现。F4 的 bxCAN 另写 bsp_can_bxcan.c，对上层接口相同。 */
 #include "bsp/can/bsp_can.h"
+#include <string.h>
 #include "component/common/initcall.h"
 #include "component/common/err.h"
 #include "osal/osal.h"
@@ -58,11 +59,11 @@ int32_t bsp_can_subscribe(can_id_e bus, uint32_t id_low, uint32_t id_high, can_r
 /* 订阅回调：把帧拷成 can_event_t 投递给事件任务（context 就是事件任务） */
 static void post_to_event(can_id_e bus, const can_frame_t *frame, void *context)
 {
-    can_event_t event;
+    can_event_t event = {0};
 
     event.bus = (uint8_t)bus;
     event.len = frame->len;
-    event.id = (uint16_t)frame->id;
+    event.id = frame->id;
     for (uint8_t byte_index = 0; byte_index < frame->len; byte_index++)
     {
         event.data[byte_index] = frame->data[byte_index];
@@ -75,9 +76,11 @@ int32_t bsp_can_subscribe_event(can_id_e bus, uint32_t id_low, uint32_t id_high,
     return bsp_can_subscribe(bus, id_low, id_high, post_to_event, task);
 }
 
-static int32_t can_send(can_id_e bus, uint32_t id, uint8_t len, const uint8_t *data, bool extended)
+static int32_t can_send(can_id_e bus, uint32_t id, uint8_t len, const uint8_t *data, bool extended, uint32_t format)
 {
-    if ((unsigned)bus >= CAN_NUM || data == NULL || len > 8u ||
+    if ((unsigned)bus >= CAN_NUM || data == NULL ||
+        (len > 8u && (format != FDCAN_FD_CAN || len != 12u ||
+                     board_can[bus]->Init.TxElmtSize < FDCAN_DATA_BYTES_12)) ||
         (extended ? id > 0x1FFFFFFFu : id > 0x7FFu))
     {
         return ERR_INVAL;
@@ -87,10 +90,10 @@ static int32_t can_send(can_id_e bus, uint32_t id, uint8_t len, const uint8_t *d
         .Identifier          = id,
         .IdType              = extended ? FDCAN_EXTENDED_ID : FDCAN_STANDARD_ID,
         .TxFrameType         = FDCAN_DATA_FRAME,
-        .DataLength          = (uint32_t)len,                        /* HAL 要求 FDCAN_DLC_BYTES_n（0..8 等于字节数），写进邮箱时它自己再左移 16 位 */
+        .DataLength          = len == 12u ? FDCAN_DLC_BYTES_12 : (uint32_t)len,
         .ErrorStateIndicator = FDCAN_ESI_ACTIVE,
         .BitRateSwitch       = FDCAN_BRS_OFF,
-        .FDFormat            = FDCAN_CLASSIC_CAN,
+        .FDFormat            = format,
         .TxEventFifoControl  = FDCAN_NO_TX_EVENTS,
         .MessageMarker       = 0,
     };
@@ -115,12 +118,21 @@ int32_t bsp_can_send(can_id_e bus, const can_frame_t *frame)
     {
         return ERR_INVAL;
     }
-    return can_send(bus, frame->id, frame->len, frame->data, false);
+    return can_send(bus, frame->id, frame->len, frame->data, false, FDCAN_CLASSIC_CAN);
 }
 
 int32_t bsp_can_send_extended(can_id_e bus, uint32_t id, const uint8_t *data, uint8_t len)
 {
-    return can_send(bus, id, len, data, true);
+    return can_send(bus, id, len, data, true, FDCAN_CLASSIC_CAN);
+}
+
+int32_t bsp_can_send_extended_fd_no_brs(can_id_e bus, uint32_t id, const uint8_t *data, uint8_t len)
+{
+    if ((unsigned)bus >= CAN_NUM || board_can[bus]->Init.FrameFormat == FDCAN_FRAME_CLASSIC)
+    {
+        return ERR_INVAL;
+    }
+    return can_send(bus, id, len, data, true, FDCAN_FD_CAN);
 }
 
 const bsp_can_stats_t *bsp_can_stats(can_id_e bus)
@@ -139,19 +151,24 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t interrupt_f
     }
     FDCAN_RxHeaderTypeDef rx_header;
     can_frame_t frame;
+    uint8_t payload[64];
 
     while (HAL_FDCAN_GetRxFifoFillLevel(hfdcan, FDCAN_RX_FIFO0) > 0u)       /* 一次中断可能有多帧，取空为止 */
     {
-        if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0, &rx_header, frame.data) != HAL_OK)
+        if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0, &rx_header, payload) != HAL_OK)
         {
             break;
         }
         frame.id  = rx_header.Identifier;
-        frame.len = (uint8_t)rx_header.DataLength;                  /* GetRxMessage 已经把 DLC 收成 0..15，0..8 就是字节数 */
-        if (frame.len > 8u)
+        /* DLC 9 对应 12 字节；更长的帧不投递给当前的 12 字节事件接口。 */
+        if (rx_header.DataLength > FDCAN_DLC_BYTES_12)
         {
-            frame.len = 8u;
+            can_stats[bus].rx++;
+            can_stats[bus].rx_unrouted++;
+            continue;
         }
+        frame.len = rx_header.DataLength == FDCAN_DLC_BYTES_12 ? 12u : (uint8_t)rx_header.DataLength;
+        memcpy(frame.data, payload, frame.len);
         can_stats[bus].rx++;
         bool routed = false;
 

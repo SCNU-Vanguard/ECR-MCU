@@ -174,12 +174,12 @@ ROBOT_HT_MOTOR_CONFIG_TABLE(ROBOT_DEFINE_HT_MOTOR)
 #undef ROBOT_DEFINE_HT_MOTOR
 
 #define ROBOT_BIND_HT_MOTOR(_name, _bus, _type, _id, _mode, _reverse, _timeout_ms, \
-                           _torque_scale, _torque_limit, _speed_limit, _kp, _kd, _control) \
+                           _torque_limit, _speed_limit, _kp, _kd, _control) \
     { \
         const ht_motor_config_t config = \
         { \
             .bus = (_bus), .type = (_type), .id = (_id), .mode = (_mode), \
-            .reverse = (_reverse), .timeout_ms = (_timeout_ms), .torque_scale = (_torque_scale), \
+            .reverse = (_reverse), .timeout_ms = (_timeout_ms), \
             .torque_limit = (_torque_limit), .speed_limit = (_speed_limit), .kp = (_kp), .kd = (_kd), \
             .control = (_control), \
         }; \
