@@ -14,6 +14,7 @@ PLATFORM_INC := \
     $(P)/Drivers/STM32H7xx_HAL_Driver/Inc/Legacy \
     $(P)/Middlewares/Third_Party/FreeRTOS/Source/include \
     $(P)/Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2 \
+    $(P)/Drivers/CMSIS/RTOS2/Include \
     $(P)/Middlewares/Third_Party/FreeRTOS/Source/portable/GCC/ARM_CM4F \
     $(P)/Middlewares/ST/STM32_USB_Device_Library/Core/Inc \
     $(P)/Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc \
