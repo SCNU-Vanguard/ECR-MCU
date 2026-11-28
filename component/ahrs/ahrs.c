@@ -191,8 +191,11 @@ int32_t ahrs_update(ahrs_t *ahrs, const ahrs_sample_t *sample)
     {
         return ERR_INVAL;
     }
+    /* MEKF 可以用已知的轴量程边界推进已初始化的姿态。 */
+    const bool bounded_gyro = ahrs->algorithm == AHRS_ALGORITHM_MEKF && ahrs->initialized &&
+                              sample->gyro_clip_axes > 0u && sample->gyro_clip_axes <= 7u;
     if (!(sample->dt_s >= AHRS_DT_MIN_S && sample->dt_s <= AHRS_DT_MAX_S) ||
-        sample->gyro_clipped || !isfinite(sample->gyro_rad_s[0]) ||
+        (sample->gyro_clipped && !bounded_gyro) || !isfinite(sample->gyro_rad_s[0]) ||
         !isfinite(sample->gyro_rad_s[1]) || !isfinite(sample->gyro_rad_s[2]))
     {
         ahrs->reject_count++;
@@ -241,8 +244,8 @@ int32_t ahrs_update(ahrs_t *ahrs, const ahrs_sample_t *sample)
 #ifdef CONFIG_COMPONENT_AHRS_MEKF
     case AHRS_ALGORITHM_MEKF:
     {
-        uint8_t flags = (uint8_t)((sample->gyro_clipped ? MEKF_GYRO_CLIPPED : 0u) | (sample->accel_clipped ? MEKF_ACCEL_CLIPPED : 0u) |
-                                  (sample->stationary ? MEKF_STATIONARY : 0u));
+        uint8_t flags = (uint8_t)((sample->accel_clipped ? MEKF_ACCEL_CLIPPED : 0u) |
+                                  (sample->stationary && !sample->gyro_clipped ? MEKF_STATIONARY : 0u));
         uint8_t status = MEKF_Update(&ahrs->state.mekf, gyro, accel, dt, flags);
 
         predicted = (status & MEKF_PREDICTED) != 0u;

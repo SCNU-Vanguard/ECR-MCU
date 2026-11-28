@@ -36,6 +36,7 @@ typedef struct
     bool  gyro_clipped;          /* 陀螺饱和 */
     bool  accel_clipped;         /* 加速度计饱和 */
     bool  stationary;            /* 外部确认静止（MEKF / Mahony 使用，主要由门限确认静止） */
+    uint8_t gyro_clip_axes;      /* XYZ 低三位；非零表示削顶轴提供带符号的已标定量程边界 */
 } ahrs_sample_t;
 
 typedef struct

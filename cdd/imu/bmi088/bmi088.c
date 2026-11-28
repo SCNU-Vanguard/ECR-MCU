@@ -272,22 +272,25 @@ void bmi088_get_calibration(bmi088_calibration_t *out)
 
 void bmi088_convert(const bmi088_frame_t *frame, bmi088_sample_t *sample)
 {
-    sample->gyro_clipped = false;
+    sample->gyro_clip_axes = 0u;
     sample->accel_clipped = false;
     for (int axis = 0; axis < 3; axis++)
     {
-        sample->gyro_rad_s[axis] = GYRO_SENSITIVITY_RAD_S_PER_LSB * (float)frame->gyro_raw[axis] - calibration.gyro_offset_rad_s[axis];
+        int16_t gyro_raw = frame->gyro_raw[axis];
         sample->accel_m_s2[axis] = ACCEL_SENSITIVITY_M_S2_PER_LSB * (float)frame->accel_raw[axis] * calibration.accel_scale[axis] -
                                    calibration.accel_scale[axis] * calibration.accel_offset[axis];
-        if (frame->gyro_raw[axis] >= RAW_CLIP_THRESHOLD || frame->gyro_raw[axis] <= -RAW_CLIP_THRESHOLD)
+        if (gyro_raw >= RAW_CLIP_THRESHOLD || gyro_raw <= -RAW_CLIP_THRESHOLD)
         {
-            sample->gyro_clipped = true;
+            sample->gyro_clip_axes |= (uint8_t)(1u << axis);
+            gyro_raw = gyro_raw < 0 ? INT16_MIN : INT16_MAX;
         }
+        sample->gyro_rad_s[axis] = GYRO_SENSITIVITY_RAD_S_PER_LSB * (float)gyro_raw - calibration.gyro_offset_rad_s[axis];
         if (frame->accel_raw[axis] >= RAW_CLIP_THRESHOLD || frame->accel_raw[axis] <= -RAW_CLIP_THRESHOLD)
         {
             sample->accel_clipped = true;
         }
     }
+    sample->gyro_clipped = sample->gyro_clip_axes != 0u;
     sample->temperature_c = TEMPERATURE_C_PER_LSB * (float)frame->temperature_raw + TEMPERATURE_OFFSET_C;
 }
 

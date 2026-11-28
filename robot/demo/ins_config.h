@@ -18,8 +18,7 @@
 #define HI05R3_RATE_HZ                      200u
 #define HI05R3_USE_DEVICE_ATTITUDE          1
 
-/* 当前固定板静止测试：允许 MEKF / Mahony 在持续时间、角速度及加速度门控通过后学习零偏。
- * 运动使用前设为 0；小于门限的慢转无法仅靠 IMU 与零偏区分。 */
+/* 启用静止假设，MEKF 在角速度、加速度和持续时间满足门限时学习零偏。 */
 #define INS_ASSUME_STATIONARY               1U
 
 /* 标定表，一行一个轴（X、Y、Z 顺序），列含义：

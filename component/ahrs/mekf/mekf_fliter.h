@@ -37,6 +37,7 @@ typedef struct {
     float stationary_accel;    /* ZARU 附加条件：abs(|a|-g)，m/s^2 */
     float stationary_time;     /* 明确静止标志和附加条件持续满足的时间，秒 */
     float zero_rate_noise;     /* 零角速观测标准差，rad/s；小值意味着更相信静止 */
+    float tilt_recovery_time;  /* 倾角恢复确认时间，秒；0 沿用 stationary_time */
 } MEKF_Config;
 
 enum {
@@ -65,6 +66,7 @@ typedef struct {
     float zero_rate_elapsed;
     float zero_rate_integral[3]; /* 静止窗口内 gyro * dt，避免降采样混叠为零偏 */
     float tilt_recovery_elapsed;
+    float tilt_recovery_accel[3]; /* 当前确认窗口起点的比力，m/s^2 */
     uint32_t predict_count;
     uint32_t accel_accept_count;
     uint32_t accel_reject_count;
