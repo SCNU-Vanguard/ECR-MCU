@@ -43,6 +43,7 @@ typedef struct
     float temperature_c;
     bool  gyro_clipped;                 /* 任一轴接近量程极限 */
     bool  accel_clipped;
+    uint8_t gyro_clip_axes;             /* bit 0/1/2 对应 X/Y/Z */
 } bmi088_sample_t;
 
 typedef struct
