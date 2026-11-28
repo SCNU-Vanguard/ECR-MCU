@@ -44,8 +44,7 @@ int32_t motor_compute(motor_t *motor)
             return ERR_OK;
 #endif
 #ifdef CONFIG_CDD_MOTOR_HT_MOTOR
-        case MOTOR_TYPE_H6215:
-        case MOTOR_TYPE_M5047_36:
+        case MOTOR_TYPE_3532:
             ht_motor_compute((ht_motor_t *)motor);
             return ERR_OK;
 #endif

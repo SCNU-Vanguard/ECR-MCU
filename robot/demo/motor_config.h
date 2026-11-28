@@ -39,4 +39,9 @@
 #define ROBOT_DM_MOTOR_CONTROL_TABLE(X) \
     X(yaw_j4310, MOTOR_CONTROL_ANGLE, 15.0f, 0.0f, 0.0f, 0.0f, 5.0f, 5.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 5.0f, 5.0f, 0.0f, 0.0f)
 /* 名字     , 模式               , 角kp , 角ki, 角kd, 角kf, 角输出, 角积分, 角前馈, 角死区, 速kp, 速ki, 速kd, 速kf, 速输出, 速积分, 速前馈, 速死区 */
+
+/* 高擎 3532 使用内置速度环，目标单位 rad/s。力矩字段限制 1 N·m，位置速度模式限速 1 rad/s。
+ * MIT 刚度 1 N·m/rad，阻尼 0.1 N·m/(rad/s)。 */
+#define ROBOT_HT_MOTOR_CONFIG_TABLE(X) \
+    X(test_ht_3532_1, CAN_BUS1, MOTOR_TYPE_3532, 1, HT_MOTOR_MODE_SPEED, false, 300, 1.0f, 1.0f, 1.0f, 0.1f, NULL)
 #endif
