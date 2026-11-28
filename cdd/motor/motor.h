@@ -15,18 +15,31 @@
 
 typedef enum
 {
+    /* 大疆RoboMaster电机 */
     MOTOR_TYPE_M3508,
     MOTOR_TYPE_M2006,
     MOTOR_TYPE_GM6020,
+
+    /* 达妙DM电机 */
+    MOTOR_TYPE_J3507,
     MOTOR_TYPE_J4310,
     MOTOR_TYPE_J4340,
     MOTOR_TYPE_J6006,
     MOTOR_TYPE_J8009P,
+    MOTOR_TYPE_J8009,
     MOTOR_TYPE_J10010L,
+    MOTOR_TYPE_J10010,
     MOTOR_TYPE_S3519,
     MOTOR_TYPE_H6215,
+
+    /* 领控LK电机 */
     MOTOR_TYPE_MF9025,
-    MOTOR_TYPE_3532
+
+    /* 高擎HT电机 */
+    MOTOR_TYPE_3532,
+    MOTOR_TYPE_4438,
+    MOTOR_TYPE_5036,
+    MOTOR_TYPE_6036,
 } motor_type_e;
 
 /* 控制模式 = 最外层闭环：
