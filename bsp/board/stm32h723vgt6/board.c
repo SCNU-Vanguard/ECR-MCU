@@ -19,7 +19,6 @@ BSP_UART_BUFFERS(remote,         36,   0,    0);           /* 只收 */
 BSP_UART_BUFFERS(imgtrans,      512,   0,    0);           /* 只收 */
 BSP_UART_BUFFERS(vofa,            0, 128,  512);           /* 只发 */
 BSP_UART_BUFFERS(log,            16, 128, 2048);           /* 主要是发；RX 只给 shell 用 */
-// BSP_UART_BUFFERS(dm_imu,         256, 128,  512);           /* IMU，USART3 */
 
 const bsp_uart_cfg_t board_uart_cfg[UART_NUM] =
 {
@@ -27,11 +26,10 @@ const bsp_uart_cfg_t board_uart_cfg[UART_NUM] =
     [UART_IMGTRANS]   = BSP_UART_CFG(imgtrans,      &huart1,  1, 0),   /* USART1 PA10。和 VOFA 共用 huart1，Cube 只初始化一次 */
     [UART_VOFA]       = BSP_UART_CFG(vofa,          &huart1,  0, 1),   /* USART1 PA9 */
     [UART_INTERBOARD] = BSP_UART_CFG(interboard,    &huart2,  1, 1),   /* USART2 PD5/PD6，PD4 硬件 DE，921600，收发都走 DMA */
-    [UART_RS485_SENSOR] = BSP_UART_CFG(sensor,      &huart3,  1, 1),   /* USART3 PD8/PD9，PB14 硬件 DE，921600 */
+    [UART_RS485_SENSOR] = BSP_UART_CFG(sensor,      &huart3,  1, 1),   /* USART3 PD8/PD9，PB14 硬件 DE，2000000 可作为达妙imu接口*/
     [UART_REMOTE]     = BSP_UART_CFG(remote,        &huart5,  1, 0),
     [UART_REFEREE]    = BSP_UART_CFG(referee,       &huart7,  1, 1),   /* UART7 PE7/PE8，115200 */
     [UART_LOG]        = BSP_UART_CFG(log,           &huart10, 1, 1),
-    // [UART_DM_IMU]     = BSP_UART_CFG(dm_imu,        &huart3,  1, 1),/*USART3 和UART_RS485_SENSOR uart冲突 */
 };
 #endif
 

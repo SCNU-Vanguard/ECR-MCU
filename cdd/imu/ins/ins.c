@@ -4,6 +4,7 @@
  *   超时 100 ms 没有新帧就 bmi088_recover。打开 CONFIG_CDD_IMU_BMI088_HEATER 时，温度进窗口之前不开始解算。
  * HI05R3：经 HI05R3_BUS 指定的 CAN 总线收 J1939。
  *   HI05R3_ATTITUDE_AHRS 由角速度帧驱动 ahrs_update；HI05R3_ATTITUDE_DEVICE 等三类帧齐备后使用模块四元数。
+ * DML1：从驱动读取完整快照，在 INS 中用模块四元数生成姿态。
  * shell：ins_info 看姿态和统计，ins_imu 看最近一帧物理量。 */
 #include <math.h>
 #include <string.h>
@@ -37,9 +38,18 @@
 #if HI05R3_ATTITUDE != HI05R3_ATTITUDE_AHRS && HI05R3_ATTITUDE != HI05R3_ATTITUDE_DEVICE
 #error "HI05R3_ATTITUDE must be HI05R3_ATTITUDE_AHRS or HI05R3_ATTITUDE_DEVICE"
 #endif
-#else
-#error "INS_IMU must be INS_IMU_BMI088 or INS_IMU_HI05R3"
+#elif INS_IMU == INS_IMU_DML1
+#include "cdd/imu/dml1/dml1.h"
+#include "osal/period.h"
+#ifndef CONFIG_CDD_IMU_DML1
+#error "INS_IMU is DML1 but CONFIG_CDD_IMU_DML1 is off"
 #endif
+#else
+#error "INS_IMU must be INS_IMU_BMI088, INS_IMU_HI05R3, or INS_IMU_DML1"
+#endif
+
+#define INS_USES_DEVICE_QUAT (INS_IMU == INS_IMU_DML1 || \
+                             (INS_IMU == INS_IMU_HI05R3 && HI05R3_ATTITUDE == HI05R3_ATTITUDE_DEVICE))
 
 #define INS_PI                      3.14159265f
 #define INS_TWO_PI                  6.2831853f
@@ -95,7 +105,7 @@ static uint32_t ins_temperature_ready_since_us;
 static uint32_t ins_temperature_last_sequence;
 static uint32_t ins_temperature_last_update_us;
 #endif
-#if INS_IMU == INS_IMU_HI05R3 && HI05R3_ATTITUDE == HI05R3_ATTITUDE_DEVICE
+#if INS_USES_DEVICE_QUAT
 static bool device_yaw_ready;
 static float device_last_yaw;
 #endif
@@ -240,8 +250,7 @@ void ins_get_attitude(ins_attitude_t *attitude)
     } while ((version_before & 1u) != 0u || version_before != version_after);
 }
 
-#if INS_IMU == INS_IMU_HI05R3
-#if HI05R3_ATTITUDE == HI05R3_ATTITUDE_DEVICE
+#if INS_USES_DEVICE_QUAT
 /* 归一化四元数 [w, x, y, z]。模长不合理（0.5..2）返回 false。 */
 static bool quat_normalize(const float input[4], float output[4])
 {
@@ -301,13 +310,15 @@ static float yaw_step_wrap(float step_rad)
     return step_rad;
 }
 
-static void publish_device_attitude(const hi05r3_frame_t *frame)
+static void publish_device_attitude(const float quaternion[4], bool attitude_available,
+                                    const float gyro_rad_s[3], const float accel_m_s2[3],
+                                    float temperature_c, bool temperature_valid, uint32_t communication_time_us)
 {
     float quat[4];
     float roll_rad = 0.0f;
     float pitch_rad = 0.0f;
     float yaw_rad = 0.0f;
-    const bool attitude_valid = frame->attitude_valid && quat_normalize(frame->quat, quat);
+    const bool attitude_valid = attitude_available && quat_normalize(quaternion, quat);
 
     if (attitude_valid)
     {
@@ -322,10 +333,10 @@ static void publish_device_attitude(const hi05r3_frame_t *frame)
         clear_attitude();
         device_yaw_ready = false;
     }
-    memcpy(published_attitude.gyro_rad_s, frame->gyro_rad_s, sizeof published_attitude.gyro_rad_s);
-    memcpy(published_attitude.accel_m_s2, frame->accel_m_s2, sizeof published_attitude.accel_m_s2);
-    published_attitude.temperature_c = frame->temperature_c;
-    published_attitude.temperature_valid = frame->temperature_valid;
+    memcpy(published_attitude.gyro_rad_s, gyro_rad_s, sizeof published_attitude.gyro_rad_s);
+    memcpy(published_attitude.accel_m_s2, accel_m_s2, sizeof published_attitude.accel_m_s2);
+    published_attitude.temperature_c = temperature_c;
+    published_attitude.temperature_valid = temperature_valid;
     published_attitude.imu_frame_count++;
     if (attitude_valid)
     {
@@ -345,13 +356,56 @@ static void publish_device_attitude(const hi05r3_frame_t *frame)
         }
         device_last_yaw = yaw_rad;
         published_attitude.update_count++;
-        published_attitude.elapsed_us = frame->communication_time_us;
+        published_attitude.elapsed_us = communication_time_us;
     }
     DMB();
     publish_version++;
 }
 #endif
 
+#if INS_IMU == INS_IMU_DML1
+static void ins_run(void *argument)
+{
+    dml1_frame_t frame;
+
+    (void)argument;
+    if (!dml1_get_frame(&frame))
+    {
+        if (have_previous_frame)
+        {
+            ins_stats.timeout_count++;
+            have_previous_frame = false;
+            device_yaw_ready = false;
+            invalidate_attitude();
+        }
+        return;
+    }
+    if (have_previous_frame && frame.sequence == previous_gyro_sequence)
+    {
+        return;
+    }
+
+    const uint32_t timestamp_us = (uint32_t)frame.timestamp_us;
+
+    ins_stats.frame_count++;
+    if (have_previous_frame)
+    {
+        ins_stats.last_dt_s = (float)(timestamp_us - previous_gyro_timestamp_us) * 1.0e-6f;
+        if (frame.sequence - previous_gyro_sequence != 1u)
+        {
+            ins_stats.gap_count++;
+        }
+    }
+    have_previous_frame = true;
+    previous_gyro_timestamp_us = timestamp_us;
+    previous_gyro_sequence = frame.sequence;
+    publish_device_attitude(frame.quaternion, (frame.data_types & DML1_DATA_QUATERNION) != 0u,
+                            frame.angular, frame.accel, 0.0f, false, frame.communication_time_us);
+}
+
+/* DML1 驱动在接收任务里解码，INS 周期读取快照。 */
+PERIOD_TASK_DEFINE(ins_task, OS_FREQ_1000HZ, OS_PRIORITY_HIGH, OS_STACK_MEDIUM, ins_run, NULL);
+#elif INS_IMU == INS_IMU_HI05R3
 static void ins_run(void *argument, const uint8_t *data, uint16_t length)
 {
     hi05r3_frame_t frame;
@@ -397,7 +451,8 @@ static void ins_run(void *argument, const uint8_t *data, uint16_t length)
     previous_gyro_sequence = frame.sequence;
     ins_stats.last_dt_s = dt_s;
 #if HI05R3_ATTITUDE == HI05R3_ATTITUDE_DEVICE
-    publish_device_attitude(&frame);
+    publish_device_attitude(frame.quat, frame.attitude_valid, frame.gyro_rad_s, frame.accel_m_s2,
+                            frame.temperature_c, frame.temperature_valid, frame.communication_time_us);
 #else
     ahrs_sample_t ahrs_sample;
 
@@ -626,7 +681,9 @@ static int32_t ins_init(void)
     return bmi088_start();
 }
 #endif
+#if INS_IMU != INS_IMU_DML1
 INIT_APP_STAGE2(ins_init);
+#endif
 
 #ifdef CONFIG_COMPONENT_SHELL
 #include <stdio.h>
@@ -663,7 +720,9 @@ static int shell_ins_info(int argc, char *argv[])
     (void)argc;
     (void)argv;
     ins_get_attitude(&attitude);
-#if INS_IMU == INS_IMU_HI05R3 && HI05R3_ATTITUDE == HI05R3_ATTITUDE_DEVICE
+#if INS_IMU == INS_IMU_DML1
+    shell_out("ins: algorithm=dml1 valid=%d updates=%lu\r\n", (int)attitude.valid, (unsigned long)attitude.update_count);
+#elif INS_USES_DEVICE_QUAT
     shell_out("ins: algorithm=hi05r3 valid=%d updates=%lu\r\n", (int)attitude.valid, (unsigned long)attitude.update_count);
 #else
     shell_out("ins: algorithm=%s valid=%d updates=%lu\r\n", ahrs_algorithm_name(ahrs.algorithm), (int)attitude.valid,
@@ -682,8 +741,8 @@ static int shell_ins_info(int argc, char *argv[])
         shell_out("  temperature = unavailable\r\n");
     }
     print_milli("dt", ins_stats.last_dt_s * 1000.0f, "ms");
-#if INS_IMU == INS_IMU_HI05R3 && HI05R3_ATTITUDE == HI05R3_ATTITUDE_DEVICE
-    shell_out("  elapsed=%lu us (CAN frame receive span)\r\n", (unsigned long)attitude.elapsed_us);
+#if INS_USES_DEVICE_QUAT
+    shell_out("  elapsed=%lu us (frame receive span)\r\n", (unsigned long)attitude.elapsed_us);
 #else
     shell_out("  elapsed=%lu us (task snapshot -> output)\r\n", (unsigned long)attitude.elapsed_us);
 #endif
@@ -719,7 +778,7 @@ static int shell_ins_info(int argc, char *argv[])
             shell_out("  inclinometer_x = unavailable\r\n");
         }
     }
-#else
+#elif INS_IMU == INS_IMU_BMI088
     {
         bmi088_stats_t driver_stats;
 
@@ -731,8 +790,12 @@ static int shell_ins_info(int argc, char *argv[])
                   (unsigned long)driver_stats.start_error_count, (unsigned long)driver_stats.recover_count);
     }
 #endif
+#if INS_IMU == INS_IMU_DML1
+    shell_out("  task: runs=%lu overrun=%lu\r\n", (unsigned long)ins_task.runs, (unsigned long)ins_task.overrun);
+#else
     shell_out("  event: posted=%lu handled=%lu dropped=%lu\r\n", (unsigned long)ins_task.posted, (unsigned long)ins_task.handled,
               (unsigned long)ins_task.dropped);
+#endif
     return 0;
 }
 SHELL_CMD(ins_info, shell_ins_info, show_attitude_and_statistics)
@@ -857,6 +920,8 @@ static int shell_ins_imu(int argc, char *argv[])
     ins_get_attitude(&attitude);
 #if INS_IMU == INS_IMU_HI05R3
     shell_out("imu hi05r3 frames=%lu\r\n", (unsigned long)attitude.imu_frame_count);
+#elif INS_IMU == INS_IMU_DML1
+    shell_out("imu dml1 frames=%lu\r\n", (unsigned long)attitude.imu_frame_count);
 #else
     shell_out("imu present=%d frames=%lu\r\n", (int)bmi088_present(), (unsigned long)attitude.imu_frame_count);
 #endif
