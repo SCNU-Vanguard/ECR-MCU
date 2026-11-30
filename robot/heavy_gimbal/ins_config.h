@@ -3,7 +3,7 @@
 #include "cdd/imu/ins/ins.h"
 
 /* 一次只选一个 IMU，另一段不编译。算法和对应驱动的 CONFIG_* 要打开。 */
-#define INS_ALGORITHM                       AHRS_ALGORITHM_VQF
+#define INS_ALGORITHM                       AHRS_ALGORITHM_MEKF
 #define INS_IMU                             INS_IMU_BMI088
 
 /* 1：静止台架学习零偏。上车前改为 0。 */
@@ -35,7 +35,7 @@ _Static_assert(BMI088_HEATER_INTEGRAL_PRESET <= BMI088_HEATER_INTEGRAL_LIMIT,
 
 #endif
 
-#if INS_IMU == INS_IMU_HI05R3
+#if INS_IMU == INS_IMU_HI05R3 || defined(CONFIG_CDD_IMU_HI05R3)
 
 /* CAN_BUS1/2/3 = FDCAN1/2/3。周期 1000000/HI05R3_RATE_HZ 微秒，并打开加速度、角速度、四元数。
  * HI05R3_ATTITUDE_AHRS 用 INS_ALGORITHM，HI05R3_ATTITUDE_DEVICE 用模块四元数。 */
@@ -44,7 +44,9 @@ _Static_assert(BMI088_HEATER_INTEGRAL_PRESET <= BMI088_HEATER_INTEGRAL_LIMIT,
 #define HI05R3_RATE_HZ                      200u
 #define HI05R3_ATTITUDE                     HI05R3_ATTITUDE_DEVICE
 
-#elif INS_IMU == INS_IMU_DML1
+#endif
+
+#if INS_IMU == INS_IMU_DML1 || defined(CONFIG_CDD_IMU_DML1)
 /* 通信模式须与设备一致。应答模式按所选报文类型轮询。 */
 #define DML1_MODE                         DML1_MODE_RS485_REQUEST
 #define DML1_REQUEST_FREQ_HZ              OS_FREQ_200HZ       /* 应答模式的总请求频率 */
@@ -54,7 +56,9 @@ _Static_assert(BMI088_HEATER_INTEGRAL_PRESET <= BMI088_HEATER_INTEGRAL_LIMIT,
 #define DML1_REQUEST_TYPES                DML1_DATA_QUATERNION  /* 仅应答模式生效 */
 #define DML1_SLAVE_ID                     0x01u  /* CAN 命令 ID 和 RS485 从机地址 */
 
-#elif INS_IMU != INS_IMU_BMI088
+#endif
+
+#if INS_IMU != INS_IMU_BMI088 && INS_IMU != INS_IMU_HI05R3 && INS_IMU != INS_IMU_DML1
 #error "INS_IMU must be INS_IMU_BMI088, INS_IMU_HI05R3, or INS_IMU_DML1"
 #endif
 #endif

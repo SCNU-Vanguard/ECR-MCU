@@ -4,7 +4,7 @@
 #include "component/ahrs/ahrs.h"
 
 /* 数据源。一个兵种只选一个，取值是 ins_config.h 的 INS_IMU。
- * 没选中的 IMU 参数不参与编译。驱动由 robot.config 的 CONFIG_CDD_IMU_* 决定编不编。 */
+ * 选中或启用驱动时提供对应参数；驱动由 robot.config 的 CONFIG_CDD_IMU_* 决定编不编。 */
 #define INS_IMU_BMI088                  0
 #define INS_IMU_HI05R3                  1
 #define INS_IMU_DML1                    2
