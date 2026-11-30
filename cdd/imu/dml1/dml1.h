@@ -7,8 +7,10 @@ typedef struct
     uint8_t id;
     float accel[3];
     float angular[3];
-    float euler[3];
+    float euler[3];                 /* 横滚、俯仰、偏航，单位为度 */
     float quaternion[4];            /* [w, x, y, z] */
+    float temperature_c;
+    bool temperature_valid;
     uint64_t timestamp_us;          /* 最后一条组成报文的接收任务时间 */
     uint32_t sequence;
     uint32_t communication_time_us; /* 所需报文的接收跨度 */

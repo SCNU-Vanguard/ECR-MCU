@@ -128,6 +128,9 @@ static void invalidate_attitude(void)
     publish_version++;
     DMB();
     clear_attitude();
+#if INS_IMU == INS_IMU_DML1//如果省掉这行，应用层仍可能把掉线前的温度当成可用温度
+    published_attitude.temperature_valid = false;
+#endif
     DMB();
     publish_version++;
 }
@@ -400,7 +403,8 @@ static void ins_run(void *argument)
     previous_gyro_timestamp_us = timestamp_us;
     previous_gyro_sequence = frame.sequence;
     publish_device_attitude(frame.quaternion, (frame.data_types & DML1_DATA_QUATERNION) != 0u,
-                            frame.angular, frame.accel, 0.0f, false, frame.communication_time_us);
+                            frame.angular, frame.accel, frame.temperature_c, frame.temperature_valid,
+                            frame.communication_time_us);
 }
 
 /* DML1 驱动在接收任务里解码，INS 周期读取快照。 */

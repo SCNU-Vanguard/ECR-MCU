@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stddef.h>
 #include <string.h>
 #include "dml1.h"
@@ -35,7 +36,9 @@ _Static_assert(sizeof(DML1_STRINGIFY(DML1_MODE)) == sizeof("0") && (DML1_MODE) >
 #define DML1_RESTART_INTERVAL_MS 500u
 #define DML1_REPEAT_LIMIT 100u  /* 连续相同的完整快照数，包含首帧 */
 
+#if DML1_MODE != DML1_MODE_RS485_AUTO
 static bool dml1_restart(void);
+#endif
 
 _Static_assert(DML1_RX_TIMEOUT != OS_TIMEOUT_NONE, "DML1_RX_TIMEOUT must be nonzero");
 _Static_assert(DML1_SLAVE_ID >= 0 && DML1_SLAVE_ID <= UINT8_MAX, "DML1_SLAVE_ID must fit in one byte");
@@ -56,9 +59,10 @@ static bool latest_frame_valid;
 static uint32_t pending_types;
 static uint64_t sample_time_us[DML1_REG_COUNT];
 static uint32_t repeat_count;
+#if DML1_MODE != DML1_MODE_RS485_AUTO
 static uint32_t last_restart_ms;
 
-/* 调用方持有临界区，掉线和重复帧复位共用冷却时间。 */
+/* 掉线和重复帧复位共用冷却时间，由接收任务调用。 */
 static bool dml1_try_restart(void)
 {
     const uint32_t now_ms = bsp_tick_ms();
@@ -70,8 +74,10 @@ static bool dml1_try_restart(void)
     last_restart_ms = now_ms;
     return true;
 }
+#endif
 
-static bool dml1_sample_is_repeated(void)//由于该imu在掉电再上电后会发送数据全为0的完整帧，需要识别这种情况并主动重启
+/* 掉电重连后，模块可能持续返回相同的数据。 */
+static bool dml1_sample_is_repeated(void)
 {
     const uint32_t types = DML1_REQUIRED_TYPES;
 
@@ -93,35 +99,39 @@ bool dml1_get_frame(dml1_frame_t *frame)
     }
 
     const uint32_t irq_key = os_irq_save();
-    const bool available = latest_frame_valid && bsp_tick_us() - latest_frame.timestamp_us < DML1_FRAME_TIMEOUT_US;
-
-    if (available)
+    if (!latest_frame_valid)
     {
-        *frame = latest_frame;
+        os_irq_restore(irq_key);
+        return false;
     }
+    const dml1_frame_t snapshot = latest_frame;
     os_irq_restore(irq_key);
-    return available;
+
+    if (bsp_tick_us() - snapshot.timestamp_us >= DML1_FRAME_TIMEOUT_US)
+    {
+        return false;
+    }
+    *frame = snapshot;
+    return true;
 }
 
 static void dml1_on_rx_timeout(void)
 {
     memset(&received_frame, 0, sizeof received_frame);
+    pending_types = 0u;
+    repeat_count = 0u;
 
     const uint32_t irq_key = os_irq_save();
-
-    pending_types = 0u;
     latest_frame_valid = false;
-    repeat_count = 0u;
+    os_irq_restore(irq_key);
 #if DML1_MODE != DML1_MODE_RS485_AUTO
     (void)dml1_try_restart();
 #endif
-    os_irq_restore(irq_key);
 }
 
 /* 每组只等待当前模式需要的报文，过期的组成报文必须重新接收。 */
-static void dml1_collect_sample(dml1_register_e reg)
+static void dml1_collect_sample(dml1_register_e reg, bool group_complete)
 {
-    const uint32_t irq_key = os_irq_save();
     const uint64_t now_us = bsp_tick_us();
     uint64_t first_us = now_us;
 
@@ -143,13 +153,21 @@ static void dml1_collect_sample(dml1_register_e reg)
             }
         }
     }
-    if ((pending_types & (DML1_REQUIRED_TYPES)) != (DML1_REQUIRED_TYPES))
+    if (!group_complete)
     {
-        os_irq_restore(irq_key);
         return;
     }
+    const uint32_t sample_types = pending_types;
+#if DML1_MODE == DML1_MODE_RS485_AUTO
+    pending_types = 0u; /* 组末到达后，下一组必须重新收齐。 */
+#endif
+    if ((sample_types & DML1_REQUIRED_TYPES) != DML1_REQUIRED_TYPES)
+    {
+        return;
+    }
+    pending_types = 0u;
 
-    if (latest_frame_valid && now_us - latest_frame.timestamp_us < DML1_FRAME_TIMEOUT_US &&
+    if (repeat_count != 0u && now_us - latest_frame.timestamp_us < DML1_FRAME_TIMEOUT_US &&
         dml1_sample_is_repeated())
     {
         if (repeat_count < DML1_REPEAT_LIMIT)
@@ -162,14 +180,36 @@ static void dml1_collect_sample(dml1_register_e reg)
         repeat_count = 1u;
     }
 
+    bool sample_valid = true;
+    if ((sample_types & DML1_DATA_QUATERNION) != 0u)
+    {
+        const float *q = received_frame.quaternion;
+        const float norm2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+        sample_valid = norm2 > 0.25f && norm2 < 4.0f;
+    }
+    if (repeat_count >= DML1_REPEAT_LIMIT)
+    {
+        sample_valid = false;
+    }
+
     received_frame.sequence = latest_frame.sequence + 1u;
     received_frame.timestamp_us = now_us;
     received_frame.communication_time_us = (uint32_t)(now_us - first_us);
-    received_frame.data_types = pending_types;
+    received_frame.data_types = sample_types;
+#if DML1_MODE == DML1_MODE_CAN_AUTO || DML1_MODE == DML1_MODE_CAN_REQUEST
+    received_frame.temperature_valid = (sample_types & DML1_DATA_ACCEL) != 0u;
+#endif
+    const uint32_t irq_key = os_irq_save();
     latest_frame = received_frame;
-    latest_frame_valid = true;
+    latest_frame_valid = sample_valid;
     os_irq_restore(irq_key);
-    pending_types = 0u;
+
+#if DML1_MODE != DML1_MODE_RS485_AUTO
+    if (repeat_count >= DML1_REPEAT_LIMIT && dml1_try_restart())
+    {
+        repeat_count = 0u;
+    }
+#endif
 }
 
 #if DML1_MODE == DML1_MODE_RS485_AUTO || DML1_MODE == DML1_MODE_RS485_REQUEST
@@ -182,6 +222,15 @@ static void dml1_collect_sample(dml1_register_e reg)
 #define DML1_CRC8_LENGTH   (DML1_CRC8_INDEX - DML1_CRC8_OFFSET)
 #define DML1_SOF           0xA5u
 #define DML1_EOF           0x5Au
+#define DML1_RS485_COMMAND 0x0Cu
+#define DML1_RS485_DATA    0x0Du
+#define DML1_RS485_GROUP_ITEM 0x80u
+#define DML1_RS485_GROUP_END  0x81u
+
+#define DML1_TEMP_RID          0x31u
+#define DML1_TEMP_PERIOD_MS    1000u
+#define DML1_TEMP_TIMEOUT_MS   (2u * DML1_TEMP_PERIOD_MS)
+static uint32_t temperature_rx_ms;
 
 static uint8_t stream[DML1_RX_BLOCK_MAX + DML1_FRAME_LENGTH - 1u];
 static uint32_t stream_count;
@@ -202,6 +251,7 @@ static uint8_t dml1_crc8_calculate(const uint8_t *data, uint32_t length)
     return (uint8_t)(crc ^ 0xFFu);
 }
 
+#if DML1_REQUEST_MODE
 static bool dml1_send_rs485_command(uint8_t type, uint8_t reg, uint8_t operation)
 {
     uint8_t cmd[DML1_FRAME_LENGTH] = {
@@ -213,31 +263,72 @@ static bool dml1_send_rs485_command(uint8_t type, uint8_t reg, uint8_t operation
     return bsp_uart_write(DML1_RS485_UART, cmd, sizeof cmd) == (int32_t)sizeof cmd;
 }
 
-#if DML1_REQUEST_MODE
-static void dml1_send_request(uint8_t reg)
+static bool dml1_send_request(uint8_t reg)
 {
-    (void)dml1_send_rs485_command(0x0Du, reg, 0x00u);
+    static uint32_t last_temperature_request_ms;
+    const uint32_t now_ms = bsp_tick_ms();
+
+    if (now_ms - last_temperature_request_ms >= DML1_TEMP_PERIOD_MS &&
+        dml1_send_rs485_command(DML1_RS485_COMMAND, DML1_TEMP_RID, 0u))
+    {
+        last_temperature_request_ms = now_ms;
+        return false; /* 本节拍用于温度，保留下一个测量 RID。 */
+    }
+    return dml1_send_rs485_command(DML1_RS485_DATA, reg, 0u);
 }
-#endif
 
 static bool dml1_restart(void)
 {
-    return dml1_send_rs485_command(0x0Cu, 0x00u, 0x01u);
+    return dml1_send_rs485_command(DML1_RS485_COMMAND, 0u, 1u);
 }
+#endif
 
 static void dml1_decode_rs485(const uint8_t *frame)
 {
     const uint8_t reg = frame[3];
+    const uint8_t status = frame[21];
 
-    if (reg >= DML1_REG_COUNT)
+    if (frame[2] != DML1_SLAVE_ID || frame[4] != 0u)
     {
         return;
+    }
+    if (frame[1] == DML1_RS485_COMMAND && reg == DML1_TEMP_RID && status == 0u)
+    {
+        float temperature_c;
+        memcpy(&temperature_c, &frame[5], sizeof temperature_c);
+        received_frame.temperature_valid = isfinite(temperature_c);
+        if (received_frame.temperature_valid)
+        {
+            received_frame.temperature_c = temperature_c;
+            temperature_rx_ms = bsp_tick_ms();
+        }
+        return;
+    }
+    if (frame[1] != DML1_RS485_DATA || reg >= DML1_REG_COUNT)
+    {
+        return;
+    }
+    if (bsp_tick_ms() - temperature_rx_ms >= DML1_TEMP_TIMEOUT_MS)
+    {
+        received_frame.temperature_valid = false;
     }
 #if DML1_REQUEST_MODE
-    if (frame[2] != DML1_SLAVE_ID || ((DML1_REQUEST_TYPES) & (1u << reg)) == 0u)
+    if (status != 0u || ((DML1_REQUEST_TYPES) & (1u << reg)) == 0u)
     {
         return;
     }
+    const bool group_complete = true;
+#else
+    if (status != DML1_RS485_GROUP_ITEM && status != DML1_RS485_GROUP_END)
+    {
+        return;
+    }
+    /* RID 递增。组尾丢失时，下一组 RID 回绕也要清除待凑帧。 */
+    if ((pending_types >> reg) != 0u)
+    {
+        pending_types = 0u;
+    }
+    const bool group_complete = status == DML1_RS485_GROUP_END;
 #endif
     received_frame.id = frame[2];
     switch (reg)
@@ -255,7 +346,7 @@ static void dml1_decode_rs485(const uint8_t *frame)
         memcpy(received_frame.quaternion, &frame[5], sizeof received_frame.quaternion);
         break;
     }
-    dml1_collect_sample((dml1_register_e)reg);
+    dml1_collect_sample((dml1_register_e)reg, group_complete);
 }
 
 static void dml1_rx_run(void *argument, const uint8_t *data, uint16_t len)
@@ -312,7 +403,7 @@ INIT_CDD_STAGE1(dml1_init);
 #include "bsp/can/bsp_can.h"
 
 #if DML1_REQUEST_MODE
-static void dml1_send_request(uint8_t reg)
+static bool dml1_send_request(uint8_t reg)
 {
     const can_frame_t cmd = {
         .id = DML1_SLAVE_ID,
@@ -320,7 +411,7 @@ static void dml1_send_request(uint8_t reg)
         .data = {0xCC, reg + 1u, 0x00, 0xDD},
     };
 
-    bsp_can_send(DML1_CAN_BUS, &cmd);
+    return bsp_can_send(DML1_CAN_BUS, &cmd) == ERR_OK;
 }
 #endif
 
@@ -375,6 +466,7 @@ static void dml1_rx_run(void *argument, const uint8_t *data, uint16_t len)
     switch (reg)
     {
     case DML1_REG_ACCEL:
+        received_frame.temperature_c = (float)rx_data[1];
         for (uint32_t i = 0; i < 3u; i++)
         {
             received_frame.accel[i] = dml1_decode_u16(&rx_data[2u + 2u * i], 235.2f);
@@ -387,29 +479,30 @@ static void dml1_rx_run(void *argument, const uint8_t *data, uint16_t len)
         }
         break;
     case DML1_REG_EULER:
-        received_frame.euler[0] = dml1_decode_u16(&rx_data[2], 90.0f);
-        received_frame.euler[1] = dml1_decode_u16(&rx_data[4], 180.0f);
-        received_frame.euler[2] = dml1_decode_u16(&rx_data[6], 180.0f);
+        /* CAN 线序为俯仰、偏航、横滚，快照统一为横滚、俯仰、偏航。 */
+        received_frame.euler[0] = dml1_decode_u16(&rx_data[6], 180.0f);
+        received_frame.euler[1] = dml1_decode_u16(&rx_data[2], 90.0f);
+        received_frame.euler[2] = dml1_decode_u16(&rx_data[4], 180.0f);
         break;
     case DML1_REG_QUATERNION:
     {
         const uint16_t raw[4] = {
-            (uint16_t)rx_data[1] | ((uint16_t)rx_data[2] << 8),
-            (rx_data[2] >> 6) | ((uint16_t)rx_data[3] << 2) | ((uint16_t)rx_data[4] << 10),
-            (rx_data[4] >> 4) | ((uint16_t)rx_data[5] << 4) | ((uint16_t)rx_data[6] << 12),
-            (rx_data[6] >> 2) | ((uint16_t)rx_data[7] << 6),
+            ((uint16_t)rx_data[1] << 6) | (rx_data[2] >> 2),
+            ((uint16_t)(rx_data[2] & 0x03u) << 12) | ((uint16_t)rx_data[3] << 4) | (rx_data[4] >> 4),
+            ((uint16_t)(rx_data[4] & 0x0Fu) << 10) | ((uint16_t)rx_data[5] << 2) | (rx_data[6] >> 6),
+            ((uint16_t)(rx_data[6] & 0x3Fu) << 8) | rx_data[7],
         };
 
         for (uint32_t i = 0; i < 4u; i++)
         {
-            received_frame.quaternion[i] = (float)(raw[i] & 0x3FFFu) / 16383.0f * 2.0f - 1.0f;
+            received_frame.quaternion[i] = (float)raw[i] / 16383.0f * 2.0f - 1.0f;
         }
         break;
     }
     case DML1_REG_COUNT:
         return;
     }
-    dml1_collect_sample(reg);
+    dml1_collect_sample(reg, true);
 }
 EVENT_TASK_DEFINE(dml1_rx_task, OS_PRIORITY_MEDIUM, OS_STACK_MEDIUM, EVENT_QUEUE,
                   sizeof(can_event_t), OS_QUEUE_LEN_16, DML1_RX_TIMEOUT, dml1_rx_run, NULL);
@@ -421,22 +514,6 @@ static int32_t dml1_init(void)
 INIT_CDD_STAGE2(dml1_init);
 #endif
 
-static void dml1_watchdog_run(void *argument)
-{
-    (void)argument;
-    const uint32_t irq_key = os_irq_save();
-
-    if (repeat_count >= DML1_REPEAT_LIMIT && latest_frame_valid &&
-        bsp_tick_us() - latest_frame.timestamp_us < DML1_FRAME_TIMEOUT_US && dml1_try_restart())
-    {
-        latest_frame_valid = false;
-        pending_types = 0u;
-        repeat_count = 0u;
-    }
-    os_irq_restore(irq_key);
-}
-PERIOD_TASK_DEFINE(dml1_watchdog_task, OS_FREQ_50HZ, OS_PRIORITY_LOW, OS_STACK_MEDIUM, dml1_watchdog_run, NULL);
-
 #if DML1_REQUEST_MODE
 static void dml1_request_run(void *argument)
 {
@@ -447,8 +524,10 @@ static void dml1_request_run(void *argument)
     {
         next_reg = (next_reg + 1u) % DML1_REG_COUNT;
     }
-    dml1_send_request((uint8_t)next_reg);
-    next_reg = (next_reg + 1u) % DML1_REG_COUNT;
+    if (dml1_send_request((uint8_t)next_reg))
+    {
+        next_reg = (next_reg + 1u) % DML1_REG_COUNT;
+    }
 }
 PERIOD_TASK_DEFINE(dml1_request_task, DML1_REQUEST_FREQ_HZ, OS_PRIORITY_LOW, OS_STACK_MEDIUM, dml1_request_run, NULL);
 #endif
