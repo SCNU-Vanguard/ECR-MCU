@@ -1,12 +1,13 @@
 /* 电机 PID 自动整定模块（复用 UART_LOG / letter-shell 单串口）：
- *   下行：letter-shell 命令（pid list / select / speed / pos / mode / target / vlim / log / stop / release / status）
+ *   下行：letter-shell 命令（pid list / select / watch / speed / pos / mode / target / vlim / stop / release / status）
  *   上行：周期控制任务计算后通过 UART_LOG 回传带前缀文本行：
  *         PID:<target_vel>,<actual_vel>,<target_pos>,<actual_pos>,<output>\r\n
  *
  * 说明：
  *   1. 使用轻量整数转小数格式化，不依赖 -u _printf_float，兼容 nano.specs 且耗时仅约数微秒。
- *   2. 默认上电不开启上报、不接管。pid select 起开始接管：该电机不再跟应用任务，保持到
- *      pid mode speed/pos 才按整定目标出力。pid release 交回原控制模式，并由应用任务重新打开输出。 */
+ *   2. 默认上电不开启上报、不接管。pid select 起开始接管并强制打开 PID 行，直到 pid release。
+ *      接管后保持到 pid mode speed/pos 才按整定目标出力。release 交回原控制模式并停止上报。
+ *   3. pid watch 只选定上报对象并打开 PID 行，不改 active/target。应用任务继续出力，operate 仍可控制。 */
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -33,6 +34,14 @@ static uint32_t             tune_log_tick;
 static motor_control_mode_e tune_saved_mode;
 static bool                 tune_mode_saved;
 
+/* 接管期间强制上报，分频固定为 1。只有 release 会关掉。 */
+static void tune_log_on(void)
+{
+    tune_log_div = 1u;
+    tune_log_tick = 0u;
+    tune_log_enabled = true;
+}
+
 /* 记下应用任务原来的控制模式。重复进入不覆盖，避免把已经改成 speed/pos 的模式当成原模式。 */
 static void tune_begin(motor_t *motor)
 {
@@ -42,6 +51,7 @@ static void tune_begin(motor_t *motor)
         tune_mode_saved = true;
     }
     tune_override = true;
+    tune_log_on();
 }
 
 /* 交回应用任务：恢复模式并关掉输出。应用任务看到 active 为假后会自己重新打开。 */
@@ -190,6 +200,7 @@ void motor_pid_tune_pre_compute(can_id_e bus)
 {
     motor_t *motor = tune_motor;
 
+    /* 未接管（含 pid watch）时不改 active/target，应用任务本拍写的控制原样生效。 */
     if (!tune_override || motor == NULL || motor->bus != bus)
     {
         return;
@@ -274,7 +285,7 @@ static int shell_pid(int argc, char *argv[])
 {
     if (argc < 2)
     {
-        shell_out("usage: pid <list|select|speed|pos|mode|target|vlim|log|stop|release|status>\r\n");
+        shell_out("usage: pid <list|select|watch|speed|pos|mode|target|vlim|stop|release|status>\r\n");
         return 0;
     }
 
@@ -325,6 +336,40 @@ static int shell_pid(int argc, char *argv[])
         tune_active = false;
         tune_begin(m);
         motor_set_active(m, false);
+        print_motor_status(m, tune_motor_index);
+        return 0;
+    }
+
+    /* pid watch <index> —— 选定电机并打开上报，不接管。
+     * 不改 control_mode / active / target，operate 与应用任务继续控制。 */
+    if (strcmp(sub, "watch") == 0 && argc >= 3)
+    {
+        long idx = strtol(argv[2], NULL, 10);
+        motor_t *m = (idx >= 0 && idx < MOTOR_MAX_COUNT) ? motor_registry_get((uint8_t)idx) : NULL;
+        if (m == NULL)
+        {
+            shell_out("pid: invalid motor index %ld\r\n", idx);
+            return -1;
+        }
+        /* 先前若已被 select 停掉，这里只交回模式，不擅自打开输出。应用任务按自己的使能沿重新打开。 */
+        bool was_seized = tune_override;
+        if (was_seized && tune_motor != NULL)
+        {
+            tune_hand_back(tune_motor);
+        }
+        tune_motor = m;
+        tune_motor_index = (uint8_t)idx;
+        tune_active = false;
+        tune_log_on();
+        if (was_seized)
+        {
+            shell_out("ok watch %u (app control, log on; output was held off, toggle operate enable)\r\n",
+                      (unsigned)idx);
+        }
+        else
+        {
+            shell_out("ok watch %u (app control, log on)\r\n", (unsigned)idx);
+        }
         print_motor_status(m, tune_motor_index);
         return 0;
     }
@@ -449,35 +494,7 @@ static int shell_pid(int argc, char *argv[])
         return 0;
     }
 
-    /* 9) pid log <on|off|div> —— 复用 UART_LOG 回传 PID: 文本数据 */
-    if (strcmp(sub, "log") == 0 && argc >= 3)
-    {
-        if (strcmp(argv[2], "on") == 0)
-        {
-            tune_log_div = 1u;
-            tune_log_tick = 0u;
-            tune_log_enabled = true;
-            shell_out("ok log on (div=1)\r\n");
-            return 0;
-        }
-        if (strcmp(argv[2], "off") == 0)
-        {
-            tune_log_enabled = false;
-            shell_out("ok log off\r\n");
-            return 0;
-        }
-        long div = strtol(argv[2], NULL, 10);
-        if (div >= 1 && div <= 1000)
-        {
-            tune_log_div = (uint32_t)div;
-            tune_log_tick = 0u;
-            tune_log_enabled = true;
-            shell_out("ok log on (div=%ld)\r\n", div);
-            return 0;
-        }
-    }
-
-    /* 10) pid stop —— 急停（保持接管防止原任务重启） */
+    /* 9) pid stop —— 急停（保持接管防止原任务重启，上报保持打开） */
     if (strcmp(sub, "stop") == 0)
     {
         tune_stop(motor);
@@ -485,7 +502,7 @@ static int shell_pid(int argc, char *argv[])
         return 0;
     }
 
-    /* 11) pid release —— 退出整定接管，恢复正常机器人任务控制 */
+    /* 10) pid release —— 退出整定接管，停止上报，恢复正常机器人任务控制 */
     if (strcmp(sub, "release") == 0)
     {
         tune_log_enabled = false;
