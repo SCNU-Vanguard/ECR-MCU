@@ -41,7 +41,22 @@ static bool dm_motor_dump_enabled;
 
 static bool is_dm_motor_type(motor_type_e type)
 {
-    return type == MOTOR_TYPE_J4310 || type == MOTOR_TYPE_J8009P || type == MOTOR_TYPE_S3519;
+    switch (type)
+    {
+        case MOTOR_TYPE_J3507:
+        case MOTOR_TYPE_J4310:
+        case MOTOR_TYPE_J4340:
+        case MOTOR_TYPE_J6006:
+        case MOTOR_TYPE_J8009P:
+        case MOTOR_TYPE_J8009:
+        case MOTOR_TYPE_J10010L:
+        case MOTOR_TYPE_J10010:
+        case MOTOR_TYPE_S3519:
+        case MOTOR_TYPE_H6215:
+            return true;
+        default:
+            return false;
+    }
 }
 
 static float limit_value(float value, float minimum, float maximum);

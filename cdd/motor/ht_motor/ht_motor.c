@@ -52,7 +52,16 @@ static bool subscribed[CAN_NUM];
 
 static bool is_ht_motor(motor_type_e type)
 {
-    return type == MOTOR_TYPE_3532;
+    switch (type)
+    {
+        case MOTOR_TYPE_3532:
+        case MOTOR_TYPE_4438:
+        case MOTOR_TYPE_5036:
+        case MOTOR_TYPE_6036:
+            return true;
+        default:
+            return false;
+    }
 }
 
 static float clamp(float value, float low, float high)

@@ -4,7 +4,7 @@
 #include "bsp/include/bsp_ids.h"
 #include "cdd/motor/motor.h"
 
-/* dm_motor（达妙 j4310 / j8009p / s3519）的硬件控制模式。除 TORQUE 外，枚举值就是控制帧 ID 相对 tx_id 的偏移，
+/* dm_motor（达妙电机，支持 motor.h 中所有达妙型号）的硬件控制模式。除 TORQUE 外，枚举值就是控制帧 ID 相对 tx_id 的偏移，
  * 要和电机上位机里设置的控制模式一致。
  *   MIT：          ID = tx_id        运控：p_des、v_des、Kp、Kd、t_ff，电机内部 t = Kp(p_des-p) + Kd(v_des-v) + t_ff
  *   TORQUE：       ID = tx_id        仍是 MIT 帧。Kp = Kd = 0，t_ff 取 motor_t::output（N·m）。
@@ -24,7 +24,7 @@ typedef enum
 /* 状态码：反馈帧里的 state，0 = 失能，1 = 使能，其余都是故障码 */
 #define DM_MOTOR_STATE_ENABLED    1u
 
-/* 注册配置：type 只能是 MOTOR_TYPE_J4310 / MOTOR_TYPE_J8009P / MOTOR_TYPE_S3519。
+/* 注册配置：type 必须是 motor.h 中的达妙电机型号（MOTOR_TYPE_J3507..MOTOR_TYPE_H6215）。
  * p_max / v_max / t_max 必须和电机里设置的映射范围一致，否则反馈和 MIT 控制帧会解码/编码错（4310 常见 12.5 / 30 / 10）。
  * p_max 在上位机里只能设两位小数，所以 J4310 取 3.14 近似 pi，使电机上报位置的一个周期 = 2*p_max = 6.28 rad；
  * 多圈累计按“位置回绕 = 跳变约 2*p_max”处理（阈值 p_max），p_max 取 3.14、12.5 等都适用，不再写死 pi。
