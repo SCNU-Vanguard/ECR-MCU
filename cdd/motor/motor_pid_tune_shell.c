@@ -70,14 +70,25 @@ static const char *motor_type_name(motor_type_e type)
 {
     switch (type)
     {
-        case MOTOR_TYPE_M3508:  return "M3508";
-        case MOTOR_TYPE_M2006:  return "M2006";
-        case MOTOR_TYPE_GM6020: return "GM6020";
-        case MOTOR_TYPE_J4310:  return "J4310";
-        case MOTOR_TYPE_J8009P: return "J8009P";
-        case MOTOR_TYPE_S3519:  return "S3519";
-        case MOTOR_TYPE_MF9025: return "MF9025";
-        default:                return "UNKNOWN";
+        case MOTOR_TYPE_M3508:   return "M3508";
+        case MOTOR_TYPE_M2006:   return "M2006";
+        case MOTOR_TYPE_GM6020:  return "GM6020";
+        case MOTOR_TYPE_J3507:   return "J3507";
+        case MOTOR_TYPE_J4310:   return "J4310";
+        case MOTOR_TYPE_J4340:   return "J4340";
+        case MOTOR_TYPE_J6006:   return "J6006";
+        case MOTOR_TYPE_J8009P:  return "J8009P";
+        case MOTOR_TYPE_J8009:   return "J8009";
+        case MOTOR_TYPE_J10010L: return "J10010L";
+        case MOTOR_TYPE_J10010:  return "J10010";
+        case MOTOR_TYPE_S3519:   return "S3519";
+        case MOTOR_TYPE_H6215:   return "H6215";
+        case MOTOR_TYPE_MF9025:  return "MF9025";
+        case MOTOR_TYPE_3532:    return "3532";
+        case MOTOR_TYPE_4438:    return "4438";
+        case MOTOR_TYPE_5036:    return "5036";
+        case MOTOR_TYPE_6036:    return "6036";
+        default:                 return "UNKNOWN";
     }
 }
 

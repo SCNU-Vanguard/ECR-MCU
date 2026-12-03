@@ -33,9 +33,16 @@ int32_t motor_compute(motor_t *motor)
             return ERR_OK;
 #endif
 #ifdef CONFIG_CDD_MOTOR_DM_MOTOR
+        case MOTOR_TYPE_J3507:
         case MOTOR_TYPE_J4310:
+        case MOTOR_TYPE_J4340:
+        case MOTOR_TYPE_J6006:
         case MOTOR_TYPE_J8009P:
+        case MOTOR_TYPE_J8009:
+        case MOTOR_TYPE_J10010L:
+        case MOTOR_TYPE_J10010:
         case MOTOR_TYPE_S3519:
+        case MOTOR_TYPE_H6215:
             dm_motor_compute((dm_motor_t *)motor);
             return ERR_OK;
 #endif
@@ -46,6 +53,9 @@ int32_t motor_compute(motor_t *motor)
 #endif
 #ifdef CONFIG_CDD_MOTOR_HT_MOTOR
         case MOTOR_TYPE_3532:
+        case MOTOR_TYPE_4438:
+        case MOTOR_TYPE_5036:
+        case MOTOR_TYPE_6036:
             ht_motor_compute((ht_motor_t *)motor);
             return ERR_OK;
 #endif
