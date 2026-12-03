@@ -14,6 +14,8 @@
 #include <stddef.h>
 #include <string.h>
 
+#define MEKF_TILT_ACCEL_DELTA_MAX 0.35f /* 确认窗口内比力允许变化，m/s^2 */
+
 static float dot3(const float a[3], const float b[3])
 {
     return a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
@@ -181,7 +183,7 @@ MEKF_Config MEKF_DefaultConfig(void)
         .gravity=9.81f, .accel_reject=1.5f, .accel_adapt=0.3f,
         .accel_nis_limit=9.21f, .max_dt=0.02f, .max_gyro=35.0f,
         .bias_limit=0.15f, .stationary_gyro=0.05f, .stationary_accel=0.2f,
-        .stationary_time=0.5f, .zero_rate_noise=0.015f
+        .stationary_time=0.5f, .tilt_recovery_time=0.03f, .zero_rate_noise=0.015f
     };
     return c;
 }
@@ -197,7 +199,8 @@ static uint8_t valid_config(const MEKF_Config *c)
     VALID(accel_nis_limit,1.0f,100.0f); VALID(max_dt,0.0001f,0.02f);
     VALID(max_gyro,0.1f,100.0f); VALID(bias_limit,0.001f,1.0f);
     VALID(stationary_gyro,0.001f,0.5f); VALID(stationary_accel,0.01f,2.0f);
-    VALID(stationary_time,0.1f,30.0f); VALID(zero_rate_noise,1e-4f,0.5f);
+    VALID(stationary_time,0.1f,30.0f); VALID(tilt_recovery_time,0.01f,30.0f);
+    VALID(zero_rate_noise,1e-4f,0.5f);
 #undef VALID
     return 1;
 }
@@ -208,6 +211,7 @@ uint8_t MEKF_Init(MEKF_State *f, const float q[4], const float bias[3],
     if (!f) return 0;
     /* 先复制输入，支持使用实例自身字段重新初始化。 */
     MEKF_Config c=config ? *config : MEKF_DefaultConfig();
+    if (c.tilt_recovery_time==0.0f) c.tilt_recovery_time=c.stationary_time;
     float initial_q[4]={1,0,0,0}, initial_bias[3]={0};
     if (q) memcpy(initial_q,q,sizeof(initial_q));
     if (bias) memcpy(initial_bias,bias,sizeof(initial_bias));
@@ -477,6 +481,27 @@ static uint8_t accel_direction_outlier(const MEKF_State *f, const float acc[3])
     return dot3(acc,(float[3]){gx,gy,gz})<=0.0f;
 }
 
+static void update_tilt_recovery(MEKF_State *f, const float acc[3], float dt)
+{
+    const float delta[3]={acc[0]-f->tilt_recovery_accel[0],
+                          acc[1]-f->tilt_recovery_accel[1],
+                          acc[2]-f->tilt_recovery_accel[2]};
+    if (f->tilt_recovery_elapsed==0.0f ||
+        dot3(delta,delta)>MEKF_TILT_ACCEL_DELTA_MAX*MEKF_TILT_ACCEL_DELTA_MAX) {
+        memcpy(f->tilt_recovery_accel,acc,sizeof(f->tilt_recovery_accel));
+        f->tilt_recovery_elapsed=0.0f;
+    }
+    f->tilt_recovery_elapsed+=dt;
+    if (f->tilt_recovery_elapsed+1e-7f>=f->config.tilt_recovery_time &&
+        recover_accel_tilt(f,acc)) {
+        f->status=(uint8_t)((f->status & (uint8_t)~MEKF_ACCEL_REJECTED) |
+                            MEKF_ACCEL_USED);
+        ++f->accel_accept_count;
+        f->accel_nis=-1.0f; /* direct recovery is not an NIS update */
+        f->tilt_recovery_elapsed=0.0f;
+    }
+}
+
 void MEKF_BreakContinuity(MEKF_State *f)
 {
     if (!f) return;
@@ -525,18 +550,10 @@ uint8_t MEKF_Update(MEKF_State *f, const float gyro[3], const float acc[3],
         for (unsigned i=0; i<3; ++i) f->zero_rate_integral[i]+=gyro[i]*dt;
         if (!accel_used && (f->accel_nis>f->config.accel_nis_limit ||
                             accel_direction_outlier(f,acc)))
-            f->tilt_recovery_elapsed=fminf(f->tilt_recovery_elapsed+dt,f->config.stationary_time);
+            update_tilt_recovery(f,acc,dt);
         else f->tilt_recovery_elapsed=0.0f;
         if (f->stationary_elapsed>=f->config.stationary_time && f->zero_rate_elapsed>=0.01f) {
-            /* 静止期间重力持续被拒绝时，先恢复倾斜再执行 ZARU。 */
-            if (!accel_used && f->tilt_recovery_elapsed>=f->config.stationary_time &&
-                recover_accel_tilt(f,acc)) {
-                f->status=(uint8_t)((f->status & (uint8_t)~MEKF_ACCEL_REJECTED) |
-                                    MEKF_ACCEL_USED);
-                ++f->accel_accept_count;
-                f->accel_nis=-1.0f; /* direct recovery is not an NIS update */
-                f->tilt_recovery_elapsed=0.0f;
-            }
+            /* 零角速偏置学习仍需完整的静止确认时间。 */
             const float h[18]={0,0,0,1,0,0, 0,0,0,0,1,0, 0,0,0,0,0,1};
             float residual[3];
             /* 对窗口内全部样本作时间加权平均；单帧抽取会将周期噪声混叠为零偏。
