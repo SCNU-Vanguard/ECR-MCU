@@ -405,6 +405,7 @@ static void ins_run(void *argument, const uint8_t *data, uint16_t length)
     memcpy(ahrs_sample.accel_m_s2, frame.accel_m_s2, sizeof ahrs_sample.accel_m_s2);
     ahrs_sample.dt_s = dt_s;
     ahrs_sample.gyro_clipped = frame.gyro_clipped;
+    ahrs_sample.gyro_clip_axes = 0u;
     ahrs_sample.accel_clipped = frame.accel_clipped || !frame.accel_fresh;
     ahrs_sample.stationary = (INS_ASSUME_STATIONARY != 0U);
     if (!frame.accel_fresh)
@@ -570,10 +571,12 @@ static void ins_run(void *argument, const uint8_t *data, uint16_t length)
     memcpy(ahrs_sample.accel_m_s2, last_sample.accel_m_s2, sizeof ahrs_sample.accel_m_s2);
     ahrs_sample.dt_s = dt_s;
     ahrs_sample.gyro_clipped = last_sample.gyro_clipped;
+    ahrs_sample.gyro_clip_axes = last_sample.gyro_clip_axes;
     ahrs_sample.accel_clipped = last_sample.accel_clipped;
     ahrs_sample.stationary = (INS_ASSUME_STATIONARY != 0U);
 
-    if ((uint32_t)(frame.gyro_timestamp_us - frame.accel_timestamp_us) > INS_ACCEL_MAX_AGE_US)
+    const uint32_t age_us = frame.gyro_timestamp_us - frame.accel_timestamp_us;
+    if (age_us > INS_ACCEL_MAX_AGE_US)
     {
         ins_stats.stale_accel_count++;
         ahrs_sample.accel_clipped = true;                   /* 借用"加速度计不可信"标志：这一拍只积分陀螺 */
