@@ -14,6 +14,7 @@
 #define LK_CMD_READ_STATE2    0x9Cu
 #define LK_CMD_TORQUE         0xA1u
 
+#define LK_STATE1_PERIOD_MS   100u
 #define LK_ID_BASE            0x140u
 #define LK_ID_MIN             1u
 #define LK_ID_MAX             32u
@@ -109,7 +110,6 @@ static void update_error(lk_motor_t *motor, uint8_t error_state)
     {
         motor->base.error_flags &= ~MOTOR_ERROR_FAULT;
     }
-    motor->base.rx_ms = bsp_tick_ms();
 }
 
 static void lk_motor_run_event(void *argument, const uint8_t *message, uint16_t len)
@@ -157,7 +157,8 @@ EVENT_TASK_DEFINE(lk_motor_task, OS_PRIORITY_HIGHEST, OS_STACK_MEDIUM, EVENT_QUE
 
 int32_t lk_motor_register(lk_motor_t *motor, const lk_motor_config_t *config)
 {
-    if (motor == NULL || config == NULL || config->id < LK_ID_MIN || config->id > LK_ID_MAX || config->timeout_ms == 0u)
+    if (motor == NULL || config == NULL || (unsigned)config->bus >= CAN_NUM ||
+        config->id < LK_ID_MIN || config->id > LK_ID_MAX || config->timeout_ms == 0u)
     {
         return ERR_INVAL;
     }
@@ -170,12 +171,6 @@ int32_t lk_motor_register(lk_motor_t *motor, const lk_motor_config_t *config)
     motor->id = config->id;
     motor_control_setup(&motor->base, config->control);
 
-    int32_t add_ret = motor_registry_add(&motor->base);
-
-    if (add_ret != ERR_OK)
-    {
-        return add_ret;
-    }
     if (!subscribed[config->bus])
     {
         int32_t subscribe_ret = bsp_can_subscribe_event(config->bus, can_id_of(LK_ID_MIN), can_id_of(LK_ID_MAX), &lk_motor_task);
@@ -185,6 +180,12 @@ int32_t lk_motor_register(lk_motor_t *motor, const lk_motor_config_t *config)
             return subscribe_ret;
         }
         subscribed[config->bus] = true;
+    }
+    int32_t add_ret = motor_registry_add(&motor->base);
+
+    if (add_ret != ERR_OK)
+    {
+        return add_ret;
     }
     (void)lk_motor_run(motor);
     return ERR_OK;
@@ -200,12 +201,26 @@ void lk_motor_set_iq(lk_motor_t *motor, int16_t iq)
 
 int32_t lk_motor_run(lk_motor_t *motor)
 {
-    return send_command(motor, LK_CMD_RUN);
+    int32_t ret = send_command(motor, LK_CMD_RUN);
+
+    if (ret == ERR_OK)
+    {
+        motor->stop_pending = false;
+        motor->stopped = false;
+    }
+    return ret;
 }
 
 int32_t lk_motor_stop(lk_motor_t *motor)
 {
-    return send_command(motor, LK_CMD_STOP);
+    motor->stopped = true;
+    motor->iq = 0;
+    motor->base.output = 0.0f;
+    motor->base.hold_pending = motor->base.active;
+    int32_t ret = send_command(motor, LK_CMD_STOP);
+
+    motor->stop_pending = (ret != ERR_OK);
+    return ret;
 }
 
 int32_t lk_motor_clear_error(lk_motor_t *motor)
@@ -231,8 +246,9 @@ void lk_motor_compute(lk_motor_t *motor)
     {
         return;
     }
-    if (!base->active || !motor_control_ready(base))
+    if (!base->active || motor->stopped || motor_error(base) != 0u || !motor_control_ready(base))
     {
+        base->hold_pending = base->active;
         base->output = 0.0f;
         motor->iq = 0;
         return;
@@ -281,7 +297,16 @@ int32_t lk_motor_send(lk_motor_t *motor)
     can_frame_t frame;
     int16_t iq = motor->iq;
 
-    if (motor->base.has_control)
+    if (motor->stopped)
+    {
+        return motor->stop_pending ? lk_motor_stop(motor) : ERR_BUSY;
+    }
+    /* 首帧和掉线期间仍发零电流，等待运动反馈恢复。 */
+    if (motor_error(&motor->base) != 0u)
+    {
+        iq = 0;
+    }
+    else if (motor->base.has_control)
     {
         if (motor->base.active)
         {
@@ -301,7 +326,15 @@ int32_t lk_motor_send(lk_motor_t *motor)
     frame.data[0] = LK_CMD_TORQUE;
     frame.data[4] = (uint8_t)iq;
     frame.data[5] = (uint8_t)((uint16_t)iq >> 8);
-    return bsp_can_send(motor->base.bus, &frame);
+    int32_t ret = bsp_can_send(motor->base.bus, &frame);
+    uint32_t now = bsp_tick_ms();
+
+    if (ret == ERR_OK && now - motor->state1_ms >= LK_STATE1_PERIOD_MS)
+    {
+        motor->state1_ms = now;
+        (void)send_command(motor, LK_CMD_READ_STATE1);
+    }
+    return ret;
 }
 
 int32_t lk_motor_send_bus(can_id_e bus)
