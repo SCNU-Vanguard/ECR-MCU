@@ -15,13 +15,31 @@
 
 typedef enum
 {
+    /* 大疆RoboMaster电机 */
     MOTOR_TYPE_M3508,
     MOTOR_TYPE_M2006,
     MOTOR_TYPE_GM6020,
+
+    /* 达妙DM电机 */
+    MOTOR_TYPE_J3507,
     MOTOR_TYPE_J4310,
+    MOTOR_TYPE_J4340,
+    MOTOR_TYPE_J6006,
     MOTOR_TYPE_J8009P,
+    MOTOR_TYPE_J8009,
+    MOTOR_TYPE_J10010L,
+    MOTOR_TYPE_J10010,
     MOTOR_TYPE_S3519,
+    MOTOR_TYPE_H6215,
+
+    /* 领控LK电机 */
     MOTOR_TYPE_MF9025,
+
+    /* 高擎HT电机 */
+    MOTOR_TYPE_3532,
+    MOTOR_TYPE_4438,
+    MOTOR_TYPE_5036,
+    MOTOR_TYPE_6036,
 } motor_type_e;
 
 /* 控制模式 = 最外层闭环：
@@ -67,7 +85,7 @@ typedef struct
     /* 绑定信息：由各厂家的 register 函数填写 */
     can_id_e     bus;
     motor_type_e type;
-    uint16_t     feedback_id;              /* 这条总线上该电机反馈帧的标准帧 ID，同一总线上不能重复 */
+    uint32_t     feedback_id;              /* 反馈帧 ID，同一总线上不能重复 */
     bool         reverse;                  /* true：电机方向反装——反馈量（角度、速度、转矩）取反，输出也取反，应用层看到的方向不变 */
     uint32_t     timeout_ms;               /* 超过这么久没收到反馈 = 离线 */
 

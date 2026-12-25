@@ -13,6 +13,9 @@
 #ifdef CONFIG_CDD_MOTOR_LK_MOTOR
 #include "cdd/motor/lk_motor/lk_motor.h"
 #endif
+#ifdef CONFIG_CDD_MOTOR_HT_MOTOR
+#include "cdd/motor/ht_motor/ht_motor.h"
+#endif
 
 int32_t motor_compute(motor_t *motor)
 {
@@ -30,15 +33,30 @@ int32_t motor_compute(motor_t *motor)
             return ERR_OK;
 #endif
 #ifdef CONFIG_CDD_MOTOR_DM_MOTOR
+        case MOTOR_TYPE_J3507:
         case MOTOR_TYPE_J4310:
+        case MOTOR_TYPE_J4340:
+        case MOTOR_TYPE_J6006:
         case MOTOR_TYPE_J8009P:
+        case MOTOR_TYPE_J8009:
+        case MOTOR_TYPE_J10010L:
+        case MOTOR_TYPE_J10010:
         case MOTOR_TYPE_S3519:
+        case MOTOR_TYPE_H6215:
             dm_motor_compute((dm_motor_t *)motor);
             return ERR_OK;
 #endif
 #ifdef CONFIG_CDD_MOTOR_LK_MOTOR
         case MOTOR_TYPE_MF9025:
             lk_motor_compute((lk_motor_t *)motor);
+            return ERR_OK;
+#endif
+#ifdef CONFIG_CDD_MOTOR_HT_MOTOR
+        case MOTOR_TYPE_3532:
+        case MOTOR_TYPE_4438:
+        case MOTOR_TYPE_5036:
+        case MOTOR_TYPE_6036:
+            ht_motor_compute((ht_motor_t *)motor);
             return ERR_OK;
 #endif
         default:
@@ -64,6 +82,9 @@ int32_t motor_compute_bus(can_id_e bus)
 #ifdef CONFIG_CDD_MOTOR_LK_MOTOR
     computed_count += lk_motor_compute_bus(bus);
 #endif
+#ifdef CONFIG_CDD_MOTOR_HT_MOTOR
+    computed_count += ht_motor_compute_bus(bus);
+#endif
     motor_pid_tune_post_compute(bus);
     return computed_count;
 }
@@ -84,6 +105,9 @@ int32_t motor_send_bus(can_id_e bus)
 #endif
 #ifdef CONFIG_CDD_MOTOR_LK_MOTOR
     sent_count += lk_motor_send_bus(bus);
+#endif
+#ifdef CONFIG_CDD_MOTOR_HT_MOTOR
+    sent_count += ht_motor_send_bus(bus);
 #endif
     return sent_count;
 }
