@@ -24,6 +24,9 @@ typedef struct
     motor_t  base;
     uint8_t  id;
     int16_t  iq;                     /* 由 output 换算出的待发送 iq，已限幅、已处理 reverse */
+    bool     stopped;                /* stop 后暂停周期控制帧，直到 run 成功 */
+    bool     stop_pending;           /* 停止帧入队失败时下周期重试 */
+    uint32_t state1_ms;              /* 上次查询故障状态的时间 */
     uint16_t encoder;                /* 0..65535 */
     uint16_t last_encoder;
     int32_t  round_count;
